@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Disease Risk Map</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" />
+    <style>
+        #map {
+            height: 600px;
+            width: 100%;
+        }
+        .legend {
+            background: white;
+            padding: 10px;
+            border-radius: 5px;
+            box-shadow: 0 0 15px rgba(0,0,0,0.2);
+        }
+        .legend div {
+            margin: 5px 0;
+        }
+        .legend span {
+            display: inline-block;
+            width: 20px;
+            height: 20px;
+            margin-right: 10px;
+        }
+        .loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: white;
+            padding: 20px;
+            border-radius: 5px;
+            box-shadow: 0 0 15px rgba(0,0,0,0.2);
+            z-index: 1000;
+        }
+        .error-message {
+            position: absolute;
+            top: 10px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: #ff4444;
+            color: white;
+            padding: 10px 20px;
+            border-radius: 5px;
+            z-index: 1000;
+        }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+    <div id="loading" class="loading" style="display: none;">Loading map data...</div>
+    <div id="error" class="error-message" style="display: none;"></div>
+    <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
+    <script>
+        let checkingServer = false;
+        
+        async function checkServerStatus() {
+            if (checkingServer) return;
+            checkingServer = true;
+            
+            const errorDiv = document.getElementById('error');
+            try {
+                const response = await fetch('http://127.0.0.1:5000/health', {
+                    method: 'GET',
+                    mode: 'cors',
+                    credentials: 'include'
+                });
+                
+                if (response.ok) {
+                    const data = await response.json();
+                    if (data.status === 'healthy') {
+                        errorDiv.style.display = 'none';
+                        initMap();
+                    } else {
+                        throw new Error('Server unhealthy');
+                    }
+                } else {
+                    throw new Error('Server not responding');
+                }
+            } catch (error) {
+                errorDiv.textContent = 'Backend server is not running. Please start the server.';
+                errorDiv.style.display = 'block';
+                // Retry after 5 seconds
+                setTimeout(() => {
+                    checkingServer = false;
+                    checkServerStatus();
+                }, 5000);
+            }
+        }
+
+        // Prevent multiple simultaneous data fetches
+        let fetchingData = false;
+
+        async function initMap() {
+            if (fetchingData) return;
+            fetchingData = true;
+            
+            const loadingDiv = document.getElementById('loading');
+            const errorDiv = document.getElementById('error');
+            loadingDiv.style.display = 'block';
+
+            // Check if user is logged in
+            const user = localStorage.getItem('user');
+            if (!user) {
+                window.location.href = 'auth.html';
+                return;
+            }
+
+            const map = L.map('map').setView([10.8505, 76.2711], 10); // Kerala coordinates
+
+            L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                attribution: '© OpenStreetMap contributors'
+            }).addTo(map);
+
+            // Create legend
+            const legend = L.control({position: 'bottomright'});
+            legend.onAdd = function(map) {
+                const div = L.DomUtil.create('div', 'legend');
+                div.innerHTML = `
+                    <div><span style="background: #ff0000"></span>High Risk</div>
+                    <div><span style="background: #ffa500"></span>Medium Risk</div>
+                    <div><span style="background: #00ff00"></span>Low Risk</div>
+                `;
+                return div;
+            };
+            legend.addTo(map);
+
+            try {
+                const response = await fetch('http://127.0.0.1:5000/get_disease_data', {
+                    method: 'GET',
+                    headers: {
+                        'Accept': 'application/json',
+                        'Content-Type': 'application/json'
+                    },
+                    credentials: 'include',
+                    mode: 'cors'
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                if (!data || data.length === 0) {
+                    throw new Error('No disease data available');
+                }
+                
+                data.forEach(area => {
+                    let color;
+                    if (area.risk_level === 'high') {
+                        color = '#ff0000';
+                    } else if (area.risk_level === 'medium') {
+                        color = '#ffa500';
+                    } else {
+                        color = '#00ff00';
+                    }
+
+                    const circle = L.circle([area.lat, area.lng], {
+                        color: color,
+                        fillColor: color,
+                        fillOpacity: 0.5,
+                        radius: 500
+                    }).addTo(map);
+
+                    circle.bindPopup(`
+                        <b>${area.location}</b><br>
+                        Risk Level: ${area.risk_level}<br>
+                        Cases: ${area.cases}
+                    `);
+                });
+
+                loadingDiv.style.display = 'none';
+            } catch (error) {
+                console.error('Error loading disease data:', error);
+                errorDiv.textContent = 'Failed to load disease data. Please ensure the server is running.';
+                errorDiv.style.display = 'block';
+                loadingDiv.style.display = 'none';
+                
+                // Auto-hide error after 5 seconds
+                setTimeout(() => {
+                    errorDiv.style.display = 'none';
+                }, 5000);
+            } finally {
+                fetchingData = false;
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            if (!checkingServer) {
+                checkServerStatus();
+            }
+        });
+    </script>
+</body>
+</html>
